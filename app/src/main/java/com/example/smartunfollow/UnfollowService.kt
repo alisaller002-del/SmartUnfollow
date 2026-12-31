@@ -2,10 +2,19 @@ package com.example.smartunfollow
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import kotlinx.coroutines.*
 import kotlin.coroutines.resume
 import kotlin.random.Random
@@ -14,7 +23,9 @@ class UnfollowService : AccessibilityService() {
 
     companion object {
         @Volatile var running = false
+        @Volatile var followMode = false
         @Volatile var unfollowed = 0
+        @Volatile var followed = 0
         @Volatile var skipped = 0
         @Volatile var maxActions = 50
         @Volatile var statusText = "Idle"
@@ -26,15 +37,117 @@ class UnfollowService : AccessibilityService() {
         @Volatile var swipeMs = 300L
     }
 
-    private val tiktokPackages = setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+    private val tiktokPackages = setOf(
+        "com.zhiliaoapp.musically",
+        "com.ss.android.ugc.trill",
+        "com.zhiliaoapp.musically.go",
+        "com.ss.android.ugc.aweme.lite"
+    )
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val seenFriends = HashSet<String>()
     private var lastSig = 0
     private var sameCount = 0
 
+    private var wm: WindowManager? = null
+    private var panel: LinearLayout? = null
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun bg(color: String, r: Int) = GradientDrawable().apply {
+        setColor(Color.parseColor(color))
+        cornerRadius = dp(r).toFloat()
+    }
+
+    private fun pbtn(label: String, color: String, onClick: (Button) -> Unit) = Button(this).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        isAllCaps = false
+        background = bg(color, 10)
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(dp(8), dp(6), dp(8), dp(6))
+        layoutParams = LinearLayout.LayoutParams(
+            dp(96), LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) }
+        setOnClickListener { onClick(this) }
+    }
+
+    private fun showPanel() {
+        if (panel != null) return
+        val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+        wm = manager
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = bg("#E6101820", 14)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val counter = TextView(this).apply {
+            setTextColor(Color.parseColor("#4FC3F7"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+        }
+        val modeBtn = pbtn("MODE: UNFOLLOW", "#37474F") { b ->
+            followMode = !followMode
+            b.text = if (followMode) "MODE: FOLLOW" else "MODE: UNFOLLOW"
+        }
+        body.addView(counter)
+        body.addView(pbtn("START", "#2E7D32") {
+            maxActions = if (maxActions <= 0) 50 else maxActions
+            unfollowed = 0
+            followed = 0
+            skipped = 0
+            running = true
+            statusText = "Started"
+        })
+        body.addView(pbtn("STOP", "#C62828") {
+            running = false
+            statusText = "Stopped"
+        })
+        body.addView(modeBtn)
+
+        val toggle = pbtn("–", "#2A3B4F") { b ->
+            if (body.visibility == View.VISIBLE) {
+                body.visibility = View.GONE
+                b.text = "A"
+            } else {
+                body.visibility = View.VISIBLE
+                b.text = "–"
+            }
+        }
+        toggle.layoutParams = LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT)
+        box.addView(toggle)
+        box.addView(body)
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            x = dp(4)
+        }
+        manager.addView(box, lp)
+        panel = box
+
+        scope.launch {
+            while (isActive) {
+                val n = if (followMode) followed else unfollowed
+                counter.text = (if (followMode) "Followed: " else "Unfollowed: ") + n
+                delay(500)
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         statusText = "Service ON"
+        try { showPanel() } catch (e: Exception) { statusText = "Panel error: " + e.message }
         scope.launch {
             while (isActive) {
                 if (!running) {
@@ -54,36 +167,37 @@ class UnfollowService : AccessibilityService() {
     private suspend fun step() {
         val root = rootInActiveWindow
         if (root == null || root.packageName?.toString() !in tiktokPackages) {
-            statusText = "TikTok Following list kholo"
+            statusText = "TikTok ki list kholo"
             delay(800)
             return
         }
 
-        val follows = ArrayList<AccessibilityNodeInfo>()
+        val targets = ArrayList<AccessibilityNodeInfo>()
         val friends = ArrayList<AccessibilityNodeInfo>()
         val sb = StringBuilder()
-        collect(root, follows, friends, sb)
+        collect(root, targets, friends, sb, followMode)
         val sig = sb.toString().hashCode()
 
-        for (f in friends) {
-            val r = Rect()
-            f.getBoundsInScreen(r)
-            if (seenFriends.add(r.toShortString())) skipped++
+        if (!followMode) {
+            for (f in friends) {
+                val r = Rect()
+                f.getBoundsInScreen(r)
+                if (seenFriends.add(r.toShortString())) skipped++
+            }
         }
 
-        var clicked = 0
-        for (target in follows) {
+        for (target in targets) {
             if (!running) return
-            if (unfollowed >= maxActions) {
+            val done = if (followMode) followed else unfollowed
+            if (done >= maxActions) {
                 running = false
                 statusText = "Limit poori ho gayi"
                 return
             }
             val clickable = clickableParent(target) ?: continue
             if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                unfollowed++
-                clicked++
-                statusText = "Unfollowing..."
+                if (followMode) followed++ else unfollowed++
+                statusText = if (followMode) "Following..." else "Unfollowing..."
                 delay(Random.nextLong(minDelayMs, maxDelayMs + 1))
             }
         }
@@ -104,7 +218,7 @@ class UnfollowService : AccessibilityService() {
         seenFriends.clear()
 
         if (sig == lastSig) sameCount++ else { sameCount = 0; lastSig = sig }
-        if (sameCount >= 3 || !ok && sameCount >= 1) {
+        if (sameCount >= 3 || (!ok && sameCount >= 1)) {
             running = false
             statusText = "List khatam"
             return
@@ -135,18 +249,27 @@ class UnfollowService : AccessibilityService() {
 
     private fun collect(
         node: AccessibilityNodeInfo?,
-        follows: MutableList<AccessibilityNodeInfo>,
+        targets: MutableList<AccessibilityNodeInfo>,
         friends: MutableList<AccessibilityNodeInfo>,
-        sb: StringBuilder
+        sb: StringBuilder,
+        follow: Boolean
     ) {
         if (node == null) return
         val t = node.text?.toString()?.trim()
         if (t != null && t.isNotEmpty()) {
-            if (t.equals("Following", ignoreCase = true)) follows.add(node)
-            else if (t.equals("Friends", ignoreCase = true)) friends.add(node)
-            else if (!t.equals("Follow", ignoreCase = true)) sb.append(t).append('|')
+            val isFollowBtn = t.equals("Follow", true) || t.equals("Follow back", true)
+            val isFollowing = t.equals("Following", true)
+            val isFriends = t.equals("Friends", true)
+            if (follow) {
+                if (isFollowBtn) targets.add(node)
+                else if (!isFollowing && !isFriends) sb.append(t).append('|')
+            } else {
+                if (isFollowing) targets.add(node)
+                else if (isFriends) friends.add(node)
+                else if (!isFollowBtn) sb.append(t).append('|')
+            }
         }
-        for (i in 0 until node.childCount) collect(node.getChild(i), follows, friends, sb)
+        for (i in 0 until node.childCount) collect(node.getChild(i), targets, friends, sb, follow)
     }
 
     private fun clickableParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -175,6 +298,8 @@ class UnfollowService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        try { panel?.let { wm?.removeView(it) } } catch (_: Exception) {}
+        panel = null
         scope.cancel()
     }
 }
