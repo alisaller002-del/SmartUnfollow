@@ -76,6 +76,17 @@ class UnfollowService : AccessibilityService() {
         cornerRadius = dp(r).toFloat()
     }
 
+    private fun isAllowedPackage(pkg: String?): Boolean {
+        if (pkg == null) return false
+        if (liteTarget) {
+            if (pkg in litePackages) return true
+            val p = pkg.lowercase()
+            return pkg !in officialPackages &&
+                (p.contains("musically") || p.contains("tiktok") || p.contains("aweme"))
+        }
+        return pkg in officialPackages
+    }
+
     private fun pbtn(label: String, color: String, onClick: (Button) -> Unit) = Button(this).apply {
         text = label
         setTextColor(Color.WHITE)
@@ -154,9 +165,10 @@ class UnfollowService : AccessibilityService() {
         body.addView(appBtn)
         body.addView(speedLabel)
         val sRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val half = LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = dp(4); marginEnd = dp(4) }
-        sRow.addView(pbtn("–", "#3949AB") { applySpeed(speedLevel - 1) }.apply { layoutParams = half })
+        sRow.addView(pbtn("–", "#3949AB") { applySpeed(speedLevel - 1) }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(4); marginEnd = dp(4) }
+        })
         sRow.addView(pbtn("+", "#3949AB") { applySpeed(speedLevel + 1) }.apply {
             layoutParams = LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(4) }
@@ -219,9 +231,9 @@ class UnfollowService : AccessibilityService() {
 
     private suspend fun step() {
         val root = rootInActiveWindow
-        val allowed = if (liteTarget) litePackages else officialPackages
-        if (root == null || root.packageName?.toString() !in allowed) {
-            statusText = if (liteTarget) "TikTok Lite ki list kholo" else "TikTok ki list kholo"
+        val pkg = root?.packageName?.toString()
+        if (root == null || !isAllowedPackage(pkg)) {
+            statusText = "Pkg: " + (pkg ?: "null") + (if (liteTarget) " (Lite mode)" else " (TikTok mode)")
             delay(800)
             return
         }
@@ -238,6 +250,10 @@ class UnfollowService : AccessibilityService() {
                 f.getBoundsInScreen(r)
                 if (seenFriends.add(r.toShortString())) skipped++
             }
+        }
+
+        if (targets.isEmpty()) {
+            statusText = "Pkg: $pkg | buttons nahi mile"
         }
 
         for (target in targets) {
@@ -263,7 +279,6 @@ class UnfollowService : AccessibilityService() {
             return
         }
 
-        statusText = "Scrolling..."
         var ok = swipe()
         if (!ok) {
             ok = findScrollable(rootInActiveWindow)
@@ -309,7 +324,7 @@ class UnfollowService : AccessibilityService() {
         follow: Boolean
     ) {
         if (node == null) return
-        val t = node.text?.toString()?.trim()
+        val t = (node.text?.toString() ?: node.contentDescription?.toString())?.trim()
         if (t != null && t.isNotEmpty()) {
             val isFollowBtn = t.equals("Follow", true) || t.equals("Follow back", true)
             val isFollowing = t.equals("Following", true)
