@@ -24,22 +24,40 @@ class UnfollowService : AccessibilityService() {
     companion object {
         @Volatile var running = false
         @Volatile var followMode = false
+        @Volatile var liteTarget = false
         @Volatile var unfollowed = 0
         @Volatile var followed = 0
         @Volatile var skipped = 0
         @Volatile var maxActions = 50
         @Volatile var statusText = "Idle"
-        @Volatile var minDelayMs = 220L
-        @Volatile var maxDelayMs = 340L
+        @Volatile var minDelayMs = 200L
+        @Volatile var maxDelayMs = 300L
         @Volatile var autoScroll = true
         @Volatile var scrollDelayMin = 600L
         @Volatile var scrollDelayMax = 900L
         @Volatile var swipeMs = 300L
+        @Volatile var speedLevel = 2 // 0 slow, 1 normal, 2 fast, 3 turbo
+        var onSpeedChanged: (() -> Unit)? = null
+
+        fun applySpeed(level: Int) {
+            speedLevel = level.coerceIn(0, 3)
+            when (speedLevel) {
+                0 -> { minDelayMs = 800L; maxDelayMs = 1300L }
+                1 -> { minDelayMs = 400L; maxDelayMs = 700L }
+                2 -> { minDelayMs = 200L; maxDelayMs = 300L }
+                else -> { minDelayMs = 120L; maxDelayMs = 180L }
+            }
+            onSpeedChanged?.invoke()
+        }
+
+        fun speedName() = arrayOf("Slow", "Normal", "Fast", "Turbo")[speedLevel]
     }
 
-    private val tiktokPackages = setOf(
+    private val officialPackages = setOf(
         "com.zhiliaoapp.musically",
-        "com.ss.android.ugc.trill",
+        "com.ss.android.ugc.trill"
+    )
+    private val litePackages = setOf(
         "com.zhiliaoapp.musically.go",
         "com.ss.android.ugc.aweme.lite"
     )
@@ -68,7 +86,7 @@ class UnfollowService : AccessibilityService() {
         minimumHeight = 0
         setPadding(dp(8), dp(6), dp(8), dp(6))
         layoutParams = LinearLayout.LayoutParams(
-            dp(96), LinearLayout.LayoutParams.WRAP_CONTENT
+            dp(104), LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(4) }
         setOnClickListener { onClick(this) }
     }
@@ -80,23 +98,48 @@ class UnfollowService : AccessibilityService() {
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = bg("#E6101820", 14)
+            background = bg("#E6101820", 16)
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        val title = TextView(this).apply {
+            text = "ALI TRUSTED SALLER"
+            setTextColor(Color.WHITE)
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setShadowLayer(12f, 0f, 0f, Color.parseColor("#4FC3F7"))
+        }
         val counter = TextView(this).apply {
             setTextColor(Color.parseColor("#4FC3F7"))
             textSize = 12f
             gravity = Gravity.CENTER
         }
-        val modeBtn = pbtn("MODE: UNFOLLOW", "#37474F") { b ->
+        val speedLabel = TextView(this).apply {
+            setTextColor(Color.parseColor("#8FA3B8"))
+            textSize = 11f
+            gravity = Gravity.CENTER
+        }
+        onSpeedChanged = { speedLabel.text = "Speed: " + speedName() }
+        speedLabel.text = "Speed: " + speedName()
+
+        val modeBtn = pbtn(
+            if (followMode) "MODE: FOLLOW" else "MODE: UNFOLLOW", "#37474F"
+        ) { b ->
             followMode = !followMode
             b.text = if (followMode) "MODE: FOLLOW" else "MODE: UNFOLLOW"
         }
+        val appBtn = pbtn(
+            if (liteTarget) "APP: TIKTOK LITE" else "APP: TIKTOK", "#37474F"
+        ) { b ->
+            liteTarget = !liteTarget
+            b.text = if (liteTarget) "APP: TIKTOK LITE" else "APP: TIKTOK"
+        }
+
+        body.addView(title)
         body.addView(counter)
         body.addView(pbtn("START", "#2E7D32") {
-            maxActions = if (maxActions <= 0) 50 else maxActions
+            if (maxActions <= 0) maxActions = 50
             unfollowed = 0
             followed = 0
             skipped = 0
@@ -108,17 +151,27 @@ class UnfollowService : AccessibilityService() {
             statusText = "Stopped"
         })
         body.addView(modeBtn)
+        body.addView(appBtn)
+        body.addView(speedLabel)
+        val sRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val half = LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(4); marginEnd = dp(4) }
+        sRow.addView(pbtn("–", "#3949AB") { applySpeed(speedLevel - 1) }.apply { layoutParams = half })
+        sRow.addView(pbtn("+", "#3949AB") { applySpeed(speedLevel + 1) }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(50), LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(4) }
+        })
+        body.addView(sRow)
 
         val toggle = pbtn("–", "#2A3B4F") { b ->
             if (body.visibility == View.VISIBLE) {
                 body.visibility = View.GONE
-                b.text = "A"
+                b.text = "ATS"
             } else {
                 body.visibility = View.VISIBLE
                 b.text = "–"
             }
         }
-        toggle.layoutParams = LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT)
         box.addView(toggle)
         box.addView(body)
 
@@ -130,7 +183,7 @@ class UnfollowService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            x = dp(4)
+            x = dp(2)
         }
         manager.addView(box, lp)
         panel = box
@@ -166,8 +219,9 @@ class UnfollowService : AccessibilityService() {
 
     private suspend fun step() {
         val root = rootInActiveWindow
-        if (root == null || root.packageName?.toString() !in tiktokPackages) {
-            statusText = "TikTok ki list kholo"
+        val allowed = if (liteTarget) litePackages else officialPackages
+        if (root == null || root.packageName?.toString() !in allowed) {
+            statusText = if (liteTarget) "TikTok Lite ki list kholo" else "TikTok ki list kholo"
             delay(800)
             return
         }
@@ -298,6 +352,7 @@ class UnfollowService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        onSpeedChanged = null
         try { panel?.let { wm?.removeView(it) } } catch (_: Exception) {}
         panel = null
         scope.cancel()
