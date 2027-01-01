@@ -126,6 +126,15 @@ class UnfollowService : AccessibilityService() {
             textSize = 12f
             gravity = Gravity.CENTER
         }
+        val statusView = TextView(this).apply {
+            setTextColor(Color.parseColor("#FFD54F"))
+            textSize = 9f
+            gravity = Gravity.CENTER
+            maxLines = 8
+            layoutParams = LinearLayout.LayoutParams(
+                dp(104), LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
         val speedLabel = TextView(this).apply {
             setTextColor(Color.parseColor("#8FA3B8"))
             textSize = 11f
@@ -149,6 +158,7 @@ class UnfollowService : AccessibilityService() {
 
         body.addView(title)
         body.addView(counter)
+        body.addView(statusView)
         body.addView(pbtn("START", "#2E7D32") {
             if (maxActions <= 0) maxActions = 50
             unfollowed = 0
@@ -204,6 +214,7 @@ class UnfollowService : AccessibilityService() {
             while (isActive) {
                 val n = if (followMode) followed else unfollowed
                 counter.text = (if (followMode) "Followed: " else "Unfollowed: ") + n
+                statusView.text = statusText
                 delay(500)
             }
         }
@@ -255,9 +266,11 @@ class UnfollowService : AccessibilityService() {
         if (targets.isEmpty()) {
             val seen = ArrayList<String>()
             fun dump(n: AccessibilityNodeInfo?, d: Int) {
-                if (n == null || seen.size > 12 || d > 14) return
+                if (n == null || seen.size > 14 || d > 16) return
                 val t = n.text?.toString() ?: n.contentDescription?.toString()
-                if (n.isClickable && !t.isNullOrBlank()) seen.add(t.take(14))
+                if (!t.isNullOrBlank() && t.length < 16) {
+                    seen.add((if (n.isClickable) "*" else "") + t)
+                }
                 for (i in 0 until n.childCount) dump(n.getChild(i), d + 1)
             }
             dump(root, 0)
