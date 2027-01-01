@@ -36,7 +36,7 @@ class UnfollowService : AccessibilityService() {
         @Volatile var scrollDelayMin = 600L
         @Volatile var scrollDelayMax = 900L
         @Volatile var swipeMs = 300L
-        @Volatile var speedLevel = 2 // 0 slow, 1 normal, 2 fast, 3 turbo
+        @Volatile var speedLevel = 2
         var onSpeedChanged: (() -> Unit)? = null
 
         fun applySpeed(level: Int) {
@@ -253,7 +253,15 @@ class UnfollowService : AccessibilityService() {
         }
 
         if (targets.isEmpty()) {
-            statusText = "Pkg: $pkg | buttons nahi mile"
+            val seen = ArrayList<String>()
+            fun dump(n: AccessibilityNodeInfo?, d: Int) {
+                if (n == null || seen.size > 12 || d > 14) return
+                val t = n.text?.toString() ?: n.contentDescription?.toString()
+                if (n.isClickable && !t.isNullOrBlank()) seen.add(t.take(14))
+                for (i in 0 until n.childCount) dump(n.getChild(i), d + 1)
+            }
+            dump(root, 0)
+            statusText = "Pkg: $pkg | " + seen.joinToString(",")
         }
 
         for (target in targets) {
