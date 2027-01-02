@@ -8,6 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -63,6 +64,7 @@ class UnfollowService : AccessibilityService() {
     )
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val seenFriends = HashSet<String>()
+    private val tappedRows = HashSet<String>()
     private var lastSig = 0
     private var sameCount = 0
 
@@ -114,13 +116,48 @@ class UnfollowService : AccessibilityService() {
         }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(2)
+            y = dp(220)
+        }
+
+        // Title = drag handle
         val title = TextView(this).apply {
-            text = "ALI TRUSTED SALLER"
+            text = "ALI TRUSTED SALLER\n(khencho)"
             setTextColor(Color.WHITE)
             textSize = 10f
             gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
             setShadowLayer(12f, 0f, 0f, Color.parseColor("#4FC3F7"))
         }
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        title.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = lp.x
+                    startY = lp.y
+                    touchX = e.rawX
+                    touchY = e.rawY
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = startX + (e.rawX - touchX).toInt()
+                    lp.y = startY + (e.rawY - touchY).toInt()
+                    try { manager.updateViewLayout(box, lp) } catch (_: Exception) {}
+                }
+            }
+            true
+        }
+
         val counter = TextView(this).apply {
             setTextColor(Color.parseColor("#4FC3F7"))
             textSize = 12f
@@ -130,7 +167,7 @@ class UnfollowService : AccessibilityService() {
             setTextColor(Color.parseColor("#FFD54F"))
             textSize = 9f
             gravity = Gravity.CENTER
-            maxLines = 8
+            maxLines = 4
             layoutParams = LinearLayout.LayoutParams(
                 dp(104), LinearLayout.LayoutParams.WRAP_CONTENT
             )
@@ -156,7 +193,6 @@ class UnfollowService : AccessibilityService() {
             b.text = if (liteTarget) "APP: TIKTOK LITE" else "APP: TIKTOK"
         }
 
-        body.addView(title)
         body.addView(counter)
         body.addView(statusView)
         body.addView(pbtn("START", "#2E7D32") {
@@ -164,6 +200,7 @@ class UnfollowService : AccessibilityService() {
             unfollowed = 0
             followed = 0
             skipped = 0
+            tappedRows.clear()
             running = true
             statusText = "Started"
         })
@@ -185,28 +222,13 @@ class UnfollowService : AccessibilityService() {
         })
         body.addView(sRow)
 
-        val toggle = pbtn("–", "#2A3B4F") { b ->
-            if (body.visibility == View.VISIBLE) {
-                body.visibility = View.GONE
-                b.text = "ATS"
-            } else {
-                body.visibility = View.VISIBLE
-                b.text = "–"
-            }
+        val toggle = pbtn("Chhota / Bada", "#2A3B4F") { _ ->
+            body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
+        box.addView(title)
         box.addView(toggle)
         box.addView(body)
 
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            x = dp(2)
-        }
         manager.addView(box, lp)
         panel = box
 
@@ -264,17 +286,12 @@ class UnfollowService : AccessibilityService() {
         }
 
         if (targets.isEmpty()) {
-            val seen = ArrayList<String>()
-            fun dump(n: AccessibilityNodeInfo?, d: Int) {
-                if (n == null || seen.size > 14 || d > 16) return
-                val t = n.text?.toString() ?: n.contentDescription?.toString()
-                if (!t.isNullOrBlank() && t.length < 16) {
-                    seen.add((if (n.isClickable) "*" else "") + t)
-                }
-                for (i in 0 until n.childCount) dump(n.getChild(i), d + 1)
+            if (followMode && liteTarget) {
+                coordFollow(root)
+                if (!running) return
+            } else {
+                statusText = "Button nahi mila"
             }
-            dump(root, 0)
-            statusText = "Pkg: $pkg | " + seen.joinToString(",")
         }
 
         for (target in targets) {
@@ -314,6 +331,87 @@ class UnfollowService : AccessibilityService() {
             return
         }
         delay(Random.nextLong(scrollDelayMin, scrollDelayMax + 1))
+    }
+
+    // Lite: button text nahi milta, is liye row ke right side par tap.
+    // Jis row mein Following / Friends / Requested likha ho use chhod deta hai.
+    private suspend fun coordFollow(root: AccessibilityNodeInfo) {
+        val list = findBestList(root)
+        if (list == null) {
+            statusText = "Lite: list nahi mili"
+            return
+        }
+        val dm = resources.displayMetrics
+        var n = 0
+        for (i in 0 until list.childCount) {
+            if (!running) return
+            val row = list.getChild(i) ?: continue
+            val r = Rect()
+            row.getBoundsInScreen(r)
+            if (r.height() < dp(40)) continue
+            if (r.top < dm.heightPixels * 0.16f || r.bottom > dm.heightPixels * 0.95f) continue
+            val rb = StringBuilder()
+            rowText(row, rb)
+            val txt = rb.toString()
+            if (txt.contains("Following", true) ||
+                txt.contains("Friends", true) ||
+                txt.contains("Requested", true)) {
+                tappedRows.add(txt)
+                continue
+            }
+            val key = if (txt.isEmpty()) r.toShortString() else txt
+            if (!tappedRows.add(key)) continue
+            if (followed >= maxActions) {
+                running = false
+                statusText = "Limit poori ho gayi"
+                return
+            }
+            if (tap(dm.widthPixels * 0.84f, r.centerY().toFloat())) {
+                followed++
+                n++
+                statusText = "Following (Lite)..."
+                delay(Random.nextLong(minDelayMs, maxDelayMs + 1))
+            }
+        }
+        if (n == 0) statusText = "Lite: nayi rows nahi, scroll"
+    }
+
+    private fun rowText(node: AccessibilityNodeInfo?, sb: StringBuilder) {
+        if (node == null) return
+        val t = node.text?.toString()
+        if (!t.isNullOrBlank()) sb.append(t).append('|')
+        val d = node.contentDescription?.toString()
+        if (!d.isNullOrBlank()) sb.append(d).append('|')
+        for (i in 0 until node.childCount) rowText(node.getChild(i), sb)
+    }
+
+    private fun findBestList(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isScrollable && n.childCount >= 3) {
+                if (best == null || n.childCount > best!!.childCount) best = n
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        return best
+    }
+
+    private suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
+        val path = Path().apply { moveTo(x, y) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        val sent = dispatchGesture(g, object : GestureResultCallback() {
+            override fun onCompleted(d: GestureDescription?) {
+                if (cont.isActive) cont.resume(true)
+            }
+            override fun onCancelled(d: GestureDescription?) {
+                if (cont.isActive) cont.resume(false)
+            }
+        }, null)
+        if (!sent && cont.isActive) cont.resume(false)
     }
 
     private suspend fun swipe(): Boolean = suspendCancellableCoroutine { cont ->
